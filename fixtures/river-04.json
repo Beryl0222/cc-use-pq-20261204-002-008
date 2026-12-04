@@ -1,0 +1,84 @@
+{
+  "script": {
+    "episode": "river-04",
+    "locale": "zh-CN",
+    "utterances": [
+      {
+        "id": "u1",
+        "scene": "dock",
+        "speaker": "lin",
+        "start": 1000,
+        "end": 2600,
+        "source": "银铃给你。"
+      },
+      {
+        "id": "u2",
+        "scene": "dock",
+        "speaker": "lin",
+        "start": 2650,
+        "end": 4000,
+        "source": "等我回来。"
+      },
+      {
+        "id": "u3",
+        "scene": "inn",
+        "speaker": "mei",
+        "start": 5000,
+        "end": 7400,
+        "source": "银铃是客栈的暗号。"
+      },
+      {
+        "id": "u4",
+        "scene": "inn",
+        "speaker": "mei",
+        "start": 8000,
+        "end": 9200,
+        "source": "别惊动伙计。"
+      }
+    ]
+  },
+  "track": {
+    "format": "srt",
+    "locale": "en",
+    "body": "1\n00:00:01,000 --> 00:00:04,000\nTake the silver bell.\nWait here.\n\n2\n00:00:05,000 --> 00:00:06,150\nThe inn uses\n\n3\n00:00:06,150 --> 00:00:07,400\nthe waybell.\n\n4\n00:00:08,000 --> 00:00:09,200\nKeep quiet.\n"
+  },
+  "profile": {
+    "locale": "en",
+    "maxCps": 20,
+    "terms": [
+      {
+        "id": "silver",
+        "source": [
+          "银铃"
+        ],
+        "allowed": [
+          "silver bell"
+        ],
+        "forbidden": [
+          "alarm"
+        ],
+        "level": "block"
+      },
+      {
+        "id": "inn-signal",
+        "scene": "inn",
+        "source": [
+          "银铃"
+        ],
+        "allowed": [
+          "waybell"
+        ],
+        "forbidden": [
+          "silver bell"
+        ],
+        "level": "block"
+      }
+    ]
+  },
+  "anchors": [
+    {
+      "utterance": "u4",
+      "cue": "4"
+    }
+  ]
+}
