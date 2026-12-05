@@ -2,7 +2,8 @@ import { constants, closeSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, ope
 import { join, resolve } from 'node:path';
 import { canonical, DeskError, fileSha, sha } from '../episode/inputs.js';
 import { renderTrack } from '../episode/track.js';
-import type { DeskState, Delivery } from '../review/state.js';
+import { effectiveView } from '../review/inspection.js';
+import { activeInspection, type DeskState, type Delivery } from '../review/state.js';
 
 export interface Bundle {
   release: Delivery;
@@ -31,6 +32,11 @@ export function bundle(state: DeskState, id: string): Bundle {
   if (!revision) {
     throw new DeskError('delivery_revision', '交付记录引用的审核版本不可用');
   }
+  // Re-derive the review under the confirmations frozen into this delivery so the
+  // shipped report reflects the resolved alignment, not the unconstrained base view.
+  const inspection = release.confirmations.length
+    ? effectiveView(revision.input, release.confirmations)
+    : activeInspection(state);
   const files = new Map([
     ['subtitles.' + release.format, renderTrack(revision.input.track.cues, release.format)],
     ['inspection.json', canonical({
@@ -38,9 +44,13 @@ export function bundle(state: DeskState, id: string): Bundle {
       request: release.request,
       scriptFingerprint: sha(revision.input.script),
       profileFingerprint: sha(revision.input.profile),
-      stats: revision.inspection.stats,
-      alignment: revision.inspection.alignment,
-      findings: revision.inspection.findings,
+      stats: inspection.stats,
+      alignment: inspection.alignment,
+      findings: inspection.findings,
+      support: inspection.support,
+      disputes: inspection.disputes,
+      options: inspection.options,
+      confirmations: release.confirmations,
       decisions: release.decisions,
     }) + '\n'],
   ]);

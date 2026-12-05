@@ -5,7 +5,7 @@ import { choice, DeskError, identifier } from './episode/inputs.js';
 import { WrapAdvisor } from './language/wrap.js';
 import { compare } from './review/compare.js';
 import { parseInput, revision } from './review/inspection.js';
-import { current, readRequest } from './review/state.js';
+import { activeInspection, current, readRequest } from './review/state.js';
 import { timeline } from './review/timeline.js';
 import { readFilters, worklist } from './review/worklist.js';
 import { Journal } from './storage/journal.js';
@@ -16,8 +16,9 @@ const help = [
   '  node dist/cli.js apply ROOT EPISODE LOCALE REQUEST.json',
   '  node dist/cli.js status ROOT EPISODE LOCALE',
   '  node dist/cli.js worklist ROOT EPISODE LOCALE [FILTER.json]',
+  '  node dist/cli.js disputes ROOT EPISODE LOCALE',
   '  node dist/cli.js timeline ROOT EPISODE LOCALE [SCENE]',
-  '  node dist/cli.js compare ROOT EPISODE LOCALE FROM TO',
+  '  node dist/cli.js compare ROOT EPISODE LOCALE FROM TO [CONFIRMATIONS.json]',
   '  node dist/cli.js suggest ROOT EPISODE LOCALE CUE',
   '  node dist/cli.js export ROOT EPISODE LOCALE DELIVERY OUTPUT',
   '  node dist/cli.js verify OUTPUT [MANIFEST_SHA256]',
@@ -42,8 +43,9 @@ const arity = {
   apply: [4],
   status: [3],
   worklist: [3, 4],
+  disputes: [3],
   timeline: [3, 4],
-  compare: [5],
+  compare: [5, 6],
   suggest: [4],
   export: [5],
 } as const;
@@ -63,11 +65,11 @@ function execute(argv: string[]): unknown {
   if (!verb || !Object.hasOwn(arity, verb)) {
     throw new DeskError('usage', help);
   }
-  const action = choice(verb, ['apply', 'status', 'worklist', 'timeline', 'compare', 'suggest', 'export'], '操作');
+  const action = choice(verb, ['apply', 'status', 'worklist', 'disputes', 'timeline', 'compare', 'suggest', 'export'], '操作');
   if (!(arity[action] as readonly number[]).includes(args.length)) {
     throw new DeskError('usage', help);
   }
-  const [path, episode, locale, first, second] = args;
+  const [path, episode, locale, first, second, third] = args;
   const journal = new Journal(path!, episode!, locale!, action === 'apply');
   if (action === 'apply') {
     const request = readRequest(jsonInput(first!));
@@ -78,6 +80,19 @@ function execute(argv: string[]): unknown {
   if (action === 'timeline') {
     return timeline(state, first);
   }
+  if (action === 'disputes') {
+    const inspection = activeInspection(state);
+    return {
+      revision: current(state).id,
+      truncated: inspection.truncated,
+      findings: inspection.findings,
+      disputes: inspection.disputes,
+      support: inspection.support,
+      options: inspection.options,
+      confirmationStatus: inspection.confirmationStatus,
+      stats: inspection.stats,
+    };
+  }
   if (action === 'worklist') {
     return worklist(state, readFilters(first ? jsonInput(first) : {}));
   }
@@ -86,7 +101,10 @@ function execute(argv: string[]): unknown {
     return { output: materialize(second!, value), manifest: value.manifest };
   }
   if (action === 'compare') {
-    return compare(state, first!, second!);
+    const confirmations = third
+      ? (jsonInput(third) as { confirmations?: { utterance: string; cue: string }[] }).confirmations ?? []
+      : state.confirmations.map(item => item.anchor);
+    return compare(state, first!, second!, confirmations);
   }
   const version = current(state);
   if (action === 'suggest') {

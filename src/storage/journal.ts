@@ -6,13 +6,14 @@ import {
 import { join, resolve } from 'node:path';
 import { canonical, DeskError, identifier, language, sha } from '../episode/inputs.js';
 import type { Revision } from '../review/inspection.js';
-import { current, emptyState, transition, type Decision, type Delivery, type DeskState, type Receipt, type Request, type Transition } from '../review/state.js';
+import { current, emptyState, transition, type Confirmation, type Decision, type Delivery, type DeskState, type Receipt, type Request, type Transition } from '../review/state.js';
 
 interface JournalRecord {
   parent: string | null;
   receipt: Receipt;
   revision: string;
   decisions: Decision[];
+  confirmations: Confirmation[];
   delivery: Delivery | null;
 }
 
@@ -165,7 +166,7 @@ export class Journal {
       if (!row) {
         return state;
       }
-      const { receipt, revision, delivery, decisions } = row;
+      const { receipt, revision, delivery, decisions, confirmations } = row;
       if (receipt.generation !== sha({ parent: row.parent, digest: receipt.digest })
           || receipt.revision !== revision || seen.has(receipt.request) || seen.size >= 4000) {
         throw new DeskError('journal_corrupt', '工作区版本链含重复请求或无效回执');
@@ -186,6 +187,7 @@ export class Journal {
       }
       seen.add(receipt.request);
       state.decisions = decisions;
+      state.confirmations = confirmations ?? [];
       state.generation = receipt.generation;
       state.receipts.push(receipt);
     }
@@ -207,6 +209,7 @@ export class Journal {
       receipt: result.receipt,
       revision: version.id,
       decisions: result.state.decisions,
+      confirmations: result.state.confirmations,
       delivery: result.state.deliveries.find(item => item.id === result.receipt.delivery) ?? null,
     };
     const key = before.generation ?? 'first';

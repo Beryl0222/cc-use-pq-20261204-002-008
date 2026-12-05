@@ -21,8 +21,15 @@ test('alignment, scoped dictionary and readability cooperate on the edited episo
     anchors: 1,
     blocking: 0,
     reviewing: 0,
+    unionBlockers: 0,
+    unionReviews: 0,
+    stableBlockers: 0,
+    conditionalFindings: 0,
+    openDisputes: 0,
   });
   assert.deepEqual(result.findings, []);
+  assert.equal(result.options.length >= 1, true);
+  assert.equal(result.primary, result.options[0].id);
 });
 
 test('the same translation accepted at the dock blocks delivery inside the inn', () => {

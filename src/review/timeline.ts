@@ -1,13 +1,14 @@
 import { DeskError, identifier } from '../episode/inputs.js';
 import { overlapMillis } from '../episode/time.js';
 import type { Finding } from '../language/findings.js';
-import { current, type DeskState } from './state.js';
+import { activeInspection, current, type DeskState } from './state.js';
 
 interface CueView {
   id: string;
   bounds: [number, number];
   lines: string[];
   issues: string[];
+  disputed: boolean;
 }
 
 interface LineView {
@@ -19,6 +20,8 @@ interface LineView {
   coveredMillis: number;
   quality: number;
   manual: boolean;
+  confirmed: boolean;
+  disputed: boolean;
   issues: string[];
 }
 
@@ -32,10 +35,11 @@ interface SceneView {
   coveredMillis: number;
   openIssues: number;
   blocks: number;
+  openDisputes: number;
   lines: LineView[];
 }
 
-function lookup(issues: Finding[], key: 'cues' | 'utterances'): Map<string, string[]> {
+function issueIndex(issues: Finding[], key: 'cues' | 'utterances'): Map<string, string[]> {
   const result = new Map<string, string[]>();
   for (const issue of issues) {
     for (const item of issue[key]) {
@@ -48,18 +52,25 @@ function lookup(issues: Finding[], key: 'cues' | 'utterances'): Map<string, stri
 }
 
 export function timeline(state: DeskState, selection?: string) {
-  const version = current(state);
   const sceneId = selection === undefined ? undefined : identifier(selection, '场景');
-  const { input, inspection } = version;
+  const revision = current(state);
+  const inspection = activeInspection(state);
+  const { input } = revision;
   const passed = new Set(state.decisions.filter(item => item.outcome === 'waive').map(item => item.finding));
   const pending = inspection.findings.filter(item => !passed.has(item.id));
-  const lineIssues = lookup(pending, 'utterances');
-  const cueIssues = lookup(pending, 'cues');
+  const lineIssues = issueIndex(pending, 'utterances');
+  const cueIssues = issueIndex(pending, 'cues');
+
+  const openRegions = inspection.disputes.filter(region => region.status !== 'resolved');
+  const disputedLines = new Set(openRegions.flatMap(region => region.utterances));
+  const disputedCues = new Set(openRegions.flatMap(region => region.cues));
+  const confirmedPairs = new Set(inspection.activeConfirmations.map(anchor => anchor.utterance + ' ' + anchor.cue));
+
   const cues = new Map(input.track.cues.map(item => [item.id, item]));
   const linked = new Map(inspection.alignment.flatMap(row => row.utterances.map(id => [id, row] as const)));
   const scenes = new Map<string, SceneView>();
   const sceneCues = new Map<string, Set<string>>();
-  const view = (id: string): CueView => {
+  const cueView = (id: string): CueView => {
     const subtitle = cues.get(id);
     if (!subtitle) {
       throw new DeskError('incomplete_alignment', '对齐引用的字幕已不可用');
@@ -69,6 +80,7 @@ export function timeline(state: DeskState, selection?: string) {
       lines: subtitle.lines,
       bounds: [subtitle.start, subtitle.end],
       issues: cueIssues.get(id) ?? [],
+      disputed: disputedCues.has(id),
     };
   };
   for (const line of input.script.utterances) {
@@ -87,6 +99,7 @@ export function timeline(state: DeskState, selection?: string) {
         coveredMillis: 0,
         openIssues: 0,
         blocks: 0,
+        openDisputes: 0,
         lines: [],
       };
       scenes.set(line.scene, scene);
@@ -107,15 +120,18 @@ export function timeline(state: DeskState, selection?: string) {
     for (const id of row.cues) {
       sceneCues.get(line.scene)!.add(id);
     }
+    const confirmed = row.cues.some(id => confirmedPairs.has(line.id + ' ' + id));
     scene.lines.push({
       id: line.id,
       speaker: line.speaker,
       source: line.source,
       bounds: [line.start, line.end],
-      cues: row.cues.map(view),
+      cues: row.cues.map(cueView),
       coveredMillis,
       quality: row.quality,
       manual: row.anchored,
+      confirmed,
+      disputed: disputedLines.has(line.id),
       issues: lineIssues.get(line.id) ?? [],
     });
   }
@@ -131,16 +147,26 @@ export function timeline(state: DeskState, selection?: string) {
       }
     }
   }
+  const sceneOfLine = new Map(input.script.utterances.map(line => [line.id, line.scene]));
+  for (const region of openRegions) {
+    for (const touched of new Set(region.utterances.map(id => sceneOfLine.get(id)))) {
+      if (touched && (sceneId === undefined || touched === sceneId)) {
+        scenes.get(touched)!.openDisputes++;
+      }
+    }
+  }
   for (const [id, scene] of scenes) {
     scene.distinctCues = sceneCues.get(id)!.size;
   }
   const unmappedCues = sceneId === undefined
-    ? inspection.alignment.filter(row => !row.utterances.length).flatMap(row => row.cues.map(view))
+    ? inspection.alignment.filter(row => !row.utterances.length).flatMap(row => row.cues.map(cueView))
     : [];
   return {
     episode: state.episode,
     locale: state.locale,
-    revision: version.id,
+    revision: revision.id,
+    confirmationStatus: inspection.confirmationStatus,
+    disputes: inspection.disputes,
     scenes: [...scenes.values()],
     unmappedCues,
   };

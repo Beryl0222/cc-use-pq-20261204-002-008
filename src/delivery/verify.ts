@@ -120,8 +120,9 @@ export function verifyBundle(path: string, expected?: string): VerifiedBundle {
   }
   const cues = parseSrt(format === 'vtt' ? subtitles.slice(8) : subtitles, 0);
   const decisions = list(report.decisions, '发行审核决定', 4000);
+  const confirmations = list(report.confirmations ?? [], '归属确认', 1200);
   const request = identifier(report.request, '发行请求');
-  const derivedId = sha({ revision: manifest.revision, format, decisions, request });
+  const derivedId = sha({ revision: manifest.revision, format, decisions, confirmations, request });
   if (derivedId !== manifest.delivery) {
     throw new DeskError('release_identity', '报告与交付标识不符');
   }
@@ -129,6 +130,11 @@ export function verifyBundle(path: string, expected?: string): VerifiedBundle {
   const stats = fields(inspection.stats, '诊断汇总');
   if (cues.length !== stats.cues) {
     throw new DeskError('release_cues', '审核报告的字幕数量与交付文件不符');
+  }
+  const disputes = Array.isArray(inspection.disputes) ? inspection.disputes : [];
+  const openDisputes = disputes.filter((region: { status?: string }) => region.status !== 'resolved').length;
+  if (openDisputes) {
+    throw new DeskError('release_disputes', '交付材料仍含未解决的对齐分歧');
   }
   return {
     manifest,

@@ -1,7 +1,9 @@
 import { DeskError, sha } from '../episode/inputs.js';
 import type { Cue, Utterance } from '../episode/track.js';
 import type { Finding } from '../language/findings.js';
+import { effectiveView } from './inspection.js';
 import type { AlignmentRow, Revision } from './inspection.js';
+import type { Anchor } from '../episode/track.js';
 import type { DeskState } from './state.js';
 
 type Difference<T> =
@@ -23,6 +25,16 @@ export interface ChangeReport {
   profileChanged: boolean;
   timingChanged: boolean;
   anchorsChanged: boolean;
+  disputes: {
+    id: string;
+    before: 'open' | 'resolved' | 'conflicting' | undefined;
+    after: 'open' | 'resolved' | 'conflicting' | undefined;
+  }[];
+  confirmations: {
+    anchor: Anchor;
+    stillApplies: boolean;
+    state: 'active' | 'stale' | 'conflicting';
+  }[];
 }
 
 function difference<T extends { id: string }>(before: T[], after: T[]): Difference<T>[] {
@@ -76,9 +88,17 @@ function getRevision(state: DeskState, id: string): Revision {
   return value;
 }
 
-export function compare(state: DeskState, from: string, to: string): ChangeReport {
+export function compare(state: DeskState, from: string, to: string, confirmations: Anchor[] = []): ChangeReport {
   const before = getRevision(state, from);
   const after = getRevision(state, to);
+  const beforeView = confirmations.length ? effectiveView(before.input, confirmations) : before.inspection;
+  const afterView = confirmations.length ? effectiveView(after.input, confirmations) : after.inspection;
+  const beforeDisputes = new Map(beforeView.disputes.map(region => [region.id, region.status]));
+  const afterDisputes = new Map(afterView.disputes.map(region => [region.id, region.status]));
+  const disputeIds = [...new Set([...beforeDisputes.keys(), ...afterDisputes.keys()])].sort();
+  const statusAfter = new Map(afterView.confirmationStatus.map(row => [
+    row.confirmation.utterance + ' ' + row.confirmation.cue, row.state,
+  ]));
   return {
     from,
     to,
@@ -89,5 +109,15 @@ export function compare(state: DeskState, from: string, to: string): ChangeRepor
     profileChanged: sha(before.input.profile) !== sha(after.input.profile),
     timingChanged: before.input.track.timeOffset !== after.input.track.timeOffset,
     anchorsChanged: sha(before.input.anchors) !== sha(after.input.anchors),
+    disputes: disputeIds.map(id => ({
+      id,
+      before: beforeDisputes.get(id),
+      after: afterDisputes.get(id),
+    })),
+    confirmations: confirmations.map(anchor => ({
+      anchor,
+      stillApplies: (statusAfter.get(anchor.utterance + ' ' + anchor.cue) ?? 'active') === 'active',
+      state: statusAfter.get(anchor.utterance + ' ' + anchor.cue) ?? 'active',
+    })),
   };
 }

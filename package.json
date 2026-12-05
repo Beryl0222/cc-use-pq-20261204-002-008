@@ -7,7 +7,7 @@
   "scripts": {
     "build": "node ./node_modules/typescript/bin/tsc -p tsconfig.json",
     "test": "npm run build && node --test tests/*.test.mjs",
-    "acceptance": "node tests/release-demo.mjs"
+    "acceptance": "node tests/release-demo.mjs && node tests/dispute-demo.mjs"
   },
   "devDependencies": {
     "@types/node": "22.15.30",

@@ -20,6 +20,7 @@ export interface Profile {
   maxDuration: number;
   maxAnchorDrift: number;
   minAlignment: number;
+  alignmentBand: number;
   terms: Term[];
 }
 
@@ -31,6 +32,7 @@ export const PROFILE_DEFAULTS = {
   maxDuration: 7000,
   maxAnchorDrift: 1500,
   minAlignment: 400,
+  alignmentBand: 200,
 } as const;
 
 function phrases(value: unknown, label: string, minimum = 0): string[] {
@@ -69,6 +71,7 @@ export function readProfile(input: unknown): Profile {
     maxDuration: get('maxDuration', minDuration, 30000),
     maxAnchorDrift: get('maxAnchorDrift', 0, 10000),
     minAlignment: get('minAlignment', 0, 1000),
+    alignmentBand: get('alignmentBand', 0, 2000),
     terms,
   };
 }

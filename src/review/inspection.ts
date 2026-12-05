@@ -1,13 +1,11 @@
-import { align } from '../alignment/match.js';
-import type { AlignmentGroup } from '../alignment/match.js';
+import { alignOptions, type AlignmentOption } from '../alignment/match.js';
 import { DeskError, exactKeys, fields, sha } from '../episode/inputs.js';
 import {
   readAnchors, readScript, readTrack, type Anchor, type Script, type Track,
 } from '../episode/track.js';
-import { Dictionary } from '../language/dictionary.js';
-import { finding, rankFindings, type Finding } from '../language/findings.js';
+import type { Finding } from '../language/findings.js';
 import { readProfile, type Profile } from '../language/profile.js';
-import { Readability } from '../language/readability.js';
+import { analyzeOptions, reviewView, type OptionAnalysis, type ReviewView } from './dispute.js';
 
 export interface Input {
   script: Script;
@@ -22,20 +20,36 @@ export interface AlignmentRow {
   cues: string[];
   quality: number;
   anchored: boolean;
+  confirmed: boolean;
+}
+
+export interface InspectionStats {
+  utterances: number;
+  cues: number;
+  matchedUtterances: number;
+  matchedCues: number;
+  anchors: number;
+  blocking: number;
+  reviewing: number;
+  unionBlockers: number;
+  unionReviews: number;
+  stableBlockers: number;
+  conditionalFindings: number;
+  openDisputes: number;
 }
 
 export interface Inspection {
   alignment: AlignmentRow[];
   findings: Finding[];
-  stats: {
-    utterances: number;
-    cues: number;
-    matchedUtterances: number;
-    matchedCues: number;
-    anchors: number;
-    blocking: number;
-    reviewing: number;
-  };
+  /** All near-optimal alignments, per-option findings, support rows and disputes. */
+  options: ReviewView['options'];
+  primary: string;
+  truncated: boolean;
+  support: ReviewView['support'];
+  disputes: ReviewView['disputes'];
+  confirmationStatus: ReviewView['confirmationStatus'];
+  activeConfirmations: Anchor[];
+  stats: InspectionStats;
 }
 
 export interface Revision {
@@ -59,92 +73,121 @@ export function parseInput(value: unknown): Input {
   return { script, track, profile, anchors };
 }
 
-function alignmentFinding(row: AlignmentRow, minimum: number): Finding | undefined {
-  if (!row.cues.length) {
-    return finding({
-      ...row,
-      code: 'missing_cue',
-      severity: 'block',
-      evidence: { utterances: row.utterances },
-      message: '剧本台词没有对应字幕',
-    });
-  }
-  if (!row.utterances.length) {
-    return finding({
-      ...row,
-      code: 'unmatched_cue',
-      severity: 'review',
-      evidence: { cues: row.cues },
-      message: '字幕没有找到对应台词',
-    });
-  }
-  if (row.quality < minimum && !row.anchored) {
-    return finding({
-      ...row,
-      code: 'weak_alignment',
-      severity: 'review',
-      evidence: { score: row.quality, minimum },
-      message: '台词与字幕的时间重合度偏低',
-    });
-  }
-  return undefined;
-}
-
-function summarize(group: AlignmentGroup): AlignmentRow {
-  return {
-    scene: group.utterances[0]?.scene ?? null,
-    utterances: group.utterances.map(line => line.id),
-    cues: group.cues.map(cue => cue.id),
-    anchored: group.anchored,
-    quality: group.quality,
-  };
-}
-
-export function inspect(input: Input): Inspection {
+function buildOptions(input: Input, confirmations: Anchor[]): AlignmentOption[] {
   const { script, track, profile, anchors } = input;
-  const groups = align(script.utterances, track.cues, anchors, profile.maxAnchorDrift);
-  const dictionary = new Dictionary(script.locale, profile, new Set(script.utterances.map(row => row.scene)));
-  const readability = new Readability(profile);
-  const alignment: AlignmentRow[] = [];
-  const findings: Finding[] = [];
+  return alignOptions(
+    script.utterances,
+    track.cues,
+    anchors,
+    confirmations,
+    profile.maxAnchorDrift,
+    profile.alignmentBand,
+  );
+}
+
+function summarize(view: OptionAnalysis): AlignmentRow[] {
+  const primary = view.options.find(option => option.id === view.primary) ?? view.options[0]!;
+  return primary.alignment.map(row => ({
+    scene: null,
+    utterances: row.utterances,
+    cues: row.cues,
+    quality: row.quality,
+    anchored: row.anchored,
+    confirmed: row.confirmed,
+  }));
+}
+
+/** Annotates the light alignment rows with the scene of their first utterance. */
+function withScenes(rows: AlignmentRow[], input: Input): AlignmentRow[] {
+  const sceneOf = new Map(input.script.utterances.map(line => [line.id, line.scene]));
+  return rows.map(row => ({
+    ...row,
+    scene: row.utterances.map(id => sceneOf.get(id)).find(scene => scene) ?? null,
+  }));
+}
+
+function stats(input: Input, view: OptionAnalysis): InspectionStats {
+  const primary = view.options.find(option => option.id === view.primary) ?? view.options[0]!;
   let matchedUtterances = 0;
   let matchedCues = 0;
-  let blocking = 0;
-  let reviewing = 0;
-  for (const group of groups) {
-    const row = summarize(group);
-    alignment.push(row);
+  for (const row of primary.alignment) {
     if (row.cues.length && row.utterances.length) {
       matchedUtterances += row.utterances.length;
       matchedCues += row.cues.length;
     }
-    const alignmentIssue = alignmentFinding(row, profile.minAlignment);
-    const issues = dictionary.inspect(group).concat(readability.inspect(group));
-    if (alignmentIssue) {
-      issues.unshift(alignmentIssue);
+  }
+  // Legacy blocking/reviewing count the primary alignment's findings, keeping the
+  // worklist tallies stable. The union counters below additionally cover issues
+  // that exist only in a non-primary near-optimal alignment.
+  let blocking = 0;
+  let reviewing = 0;
+  for (const issue of view.findings) {
+    if (issue.severity === 'block') {
+      blocking++;
+    } else {
+      reviewing++;
     }
-    for (const issue of issues) {
-      findings.push(issue);
-      if (issue.severity === 'block') {
-        blocking++;
-      } else {
-        reviewing++;
-      }
+  }
+  let unionBlockers = 0;
+  let unionReviews = 0;
+  let stableBlockers = 0;
+  let conditionalFindings = 0;
+  for (const row of view.support) {
+    if (row.severity === 'block') {
+      unionBlockers++;
+    } else {
+      unionReviews++;
+    }
+    if (row.support === 'conditional') {
+      conditionalFindings++;
+    }
+    if (row.severity === 'block' && row.support === 'stable') {
+      stableBlockers++;
     }
   }
   return {
-    alignment,
-    findings: rankFindings(findings, new Map(track.cues.map((cue, index) => [cue.id, index]))),
-    stats: {
-      utterances: script.utterances.length,
-      cues: track.cues.length,
-      matchedUtterances,
-      matchedCues,
-      anchors: anchors.length,
-      blocking,
-      reviewing,
-    },
+    utterances: input.script.utterances.length,
+    cues: input.track.cues.length,
+    matchedUtterances,
+    matchedCues,
+    anchors: input.anchors.length,
+    blocking,
+    reviewing,
+    unionBlockers,
+    unionReviews,
+    stableBlockers,
+    conditionalFindings,
+    openDisputes: view.disputes.filter(region => region.status !== 'resolved').length,
   };
+}
+
+function toInspection(input: Input, view: OptionAnalysis, extras?: Pick<ReviewView, 'activeConfirmations' | 'confirmationStatus'>): Inspection {
+  return {
+    alignment: withScenes(summarize(view), input),
+    findings: view.findings,
+    options: view.options,
+    primary: view.primary,
+    truncated: view.truncated,
+    support: view.support,
+    disputes: view.disputes,
+    confirmationStatus: extras?.confirmationStatus ?? [],
+    activeConfirmations: extras?.activeConfirmations ?? [],
+    stats: stats(input, view),
+  };
+}
+
+/** Base inspection uses only the import-time anchors, never stored confirmations. */
+export function inspect(input: Input): Inspection {
+  return toInspection(input, analyzeOptions(input, buildOptions(input, [])));
+}
+
+/** Effective review after applying the editor's still-valid pairing confirmations. */
+export function effectiveView(input: Input, confirmations: Anchor[]): Inspection {
+  const view = reviewView(input, buildOptions(input, confirmations), confirmations);
+  return toInspection(input, view, {
+    activeConfirmations: view.activeConfirmations,
+    confirmationStatus: view.confirmationStatus,
+  });
 }
 
 export function revision(input: Input, prior: string | null): Revision {
